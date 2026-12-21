@@ -24,6 +24,11 @@ crests.
 White and black, Space Grotesk, single window. Spanish interface; this README and the
 DEV submission post are in English.
 
+## Demo
+
+- Demo video (1:36, MP4, 22 MB): https://dev-to-input-v0.s3.amazonaws.com/video-upload__95e9fb71c09310bacbf39c175c961560
+- DEV submission post: https://dev.to/petrasynthetic/partitura-de-pulso-y-aliento-a-breathing-and-pulse-score-drawn-live-with-the-smartspectra-sdk-4ioi
+
 ## Built with SmartSpectra SDK
 
 - `@smartspectra/node-sdk` 3.5.0, Electron 43.8.1.
