@@ -91,5 +91,9 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform === 'darwin') return;
+    // Al salir, el binding nativo de SmartSpectra puede lanzar una excepción N-API
+    // durante el desmontaje de V8 (FATAL ERROR: ThrowAsJavaScriptException napi_throw),
+    // que en Windows abre una ventana de error. Salir directo evita ese desmontaje.
+    setTimeout(() => app.exit(0), 200);
 });
