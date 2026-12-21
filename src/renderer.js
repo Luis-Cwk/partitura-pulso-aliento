@@ -40,11 +40,23 @@ const el = {
 };
 const ctx = el.canvas.getContext('2d');
 
+// Efecto ASCII de la cámara (tomado de Supervision/supervision/AGENT.py:
+// 5 símbolos por intensidad . + x # @), dibujado en la tarjeta de preview.
+const ASCII_COLS = 40;
+const ASCII_ROWS = 30;
+const asciiCanvas = $('preview-ascii');
+const asciiCtx = asciiCanvas.getContext('2d');
+const asciiWork = document.createElement('canvas');
+asciiWork.width = ASCII_COLS;
+asciiWork.height = ASCII_ROWS;
+const asciiWorkCtx = asciiWork.getContext('2d', { willReadFrequently: true });
+
 const s = {
     apiKey: '',
     sdk: null,
     running: false,
     statusKey: 'Uninitialized',
+    validationKey: '',
     validationHint: '',
     t0: null,
     lastT: 0,
@@ -62,6 +74,7 @@ const s = {
     audio: null,
     lastFrame: 0,
     lastDom: 0,
+    lastAscii: 0,
 };
 
 const STATUS_ES = {
@@ -194,6 +207,7 @@ function onProcessingStatus(status) {
 
 function onValidation(code, _timestampUs, hint) {
     const key = enumKey(ValidationCode, code);
+    s.validationKey = key;
     if (key === 'Ok') {
         s.validationHint = '';
         return;
@@ -214,6 +228,7 @@ function resetData() {
     s.breathSmooth = 0.45;
     s.pulseSmooth = 0.4;
     s.rings = new Array(RING_COUNT).fill(0.45);
+    s.validationKey = '';
     s.validationHint = '';
     s.statusKey = 'Uninitialized';
     el.vBreath.textContent = '—';
@@ -254,57 +269,288 @@ async function loadApiKey() {
     return s.apiKey;
 }
 
-// --- sonido (opcional, apagado por defecto) ---------------------------------
+// --- sonido: stack tipo Hecker (como TRANSFORMER) ---------------------------
+// Cuatro capas (sub-drone, cluster, ruido rosa, shimmer granular) con
+// "signature" aleatoria nueva cada vez que se enciende: nunca suena igual.
+// Cadena: capas -> master -> saturación tanh -> lowpass -> reverb 8 s.
+
+function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+}
+
+function makeSaturatorCurve(amount) {
+    const n = 1024;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
+    }
+    return curve;
+}
+
+function makeReverbImpulse(actx, seconds, decay) {
+    const len = Math.floor(actx.sampleRate * seconds);
+    const impulse = actx.createBuffer(2, len, actx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+        const data = impulse.getChannelData(ch);
+        for (let i = 0; i < len; i++) {
+            const t = i / len;
+            data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay) * (1 - t * 0.5);
+        }
+    }
+    return impulse;
+}
+
+function makePinkNoise(actx, seconds) {
+    const len = Math.floor(actx.sampleRate * seconds);
+    const buffer = actx.createBuffer(1, len, actx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+        b6 = white * 0.115926;
+    }
+    return buffer;
+}
+
+function makeHeckerSignature() {
+    const subRoots = [35 + Math.random() * 20, 55 + Math.random() * 27.5];
+    const clusterCount = 4 + Math.floor(Math.random() * 3);
+    const clusterRatios = [];
+    for (let i = 0; i < clusterCount; i++) {
+        const r = Math.random();
+        if (r < 0.35) clusterRatios.push(1.0 + (Math.random() - 0.5) * 0.008);
+        else if (r < 0.6) clusterRatios.push(2.0 + (Math.random() - 0.5) * 0.012);
+        else if (r < 0.8) clusterRatios.push(1.5 + (Math.random() - 0.5) * 0.02);
+        else clusterRatios.push(1.78 + (Math.random() - 0.5) * 0.04);
+    }
+    return {
+        tag: 'sig-' + Math.floor(Math.random() * 1e9).toString(36),
+        subRoots,
+        clusterRatios,
+        clusterLfoFreq: 0.03 + Math.random() * 0.12,
+        baseCutoff: 600 + Math.random() * 1200,
+        density: 0.5 + Math.random() * 0.5,
+    };
+}
+
+function buildAudioStack() {
+    if (s.audio) return s.audio;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    const actx = new AC();
+    const sig = makeHeckerSignature();
+
+    const master = actx.createGain();
+    master.gain.value = 0;
+    const saturator = actx.createWaveShaper();
+    saturator.curve = makeSaturatorCurve(20);
+    saturator.oversample = '2x';
+    const lowpass = actx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 800;
+    lowpass.Q.value = 0.7;
+    const reverb = actx.createConvolver();
+    reverb.buffer = makeReverbImpulse(actx, 8.0, 4.0);
+
+    master.connect(saturator);
+    saturator.connect(lowpass);
+    lowpass.connect(reverb);
+    reverb.connect(actx.destination);
+
+    const subOscs = [];
+    sig.subRoots.forEach((freq) => {
+        const osc = actx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const lfo = actx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = 0.05 + Math.random() * 0.05;
+        const lfoGain = actx.createGain();
+        lfoGain.gain.value = 0.4 + Math.random() * 0.3;
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
+        const gain = actx.createGain();
+        gain.gain.value = 0.18 + Math.random() * 0.06;
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start();
+        lfo.start();
+        subOscs.push(osc);
+    });
+
+    const cluster = [];
+    const clusterBase = 110;
+    sig.clusterRatios.forEach((ratio, i) => {
+        const osc = actx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = clusterBase * ratio;
+        const lfo = actx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = sig.clusterLfoFreq * (0.7 + Math.random() * 0.6);
+        const lfoGain = actx.createGain();
+        lfoGain.gain.value = 0.04 + Math.random() * 0.03;
+        lfo.connect(lfoGain);
+        const voiceGain = actx.createGain();
+        voiceGain.gain.value = 0;
+        lfoGain.connect(voiceGain.gain);
+        const panner = actx.createStereoPanner();
+        panner.pan.value = (i / sig.clusterRatios.length - 0.5) * 1.6;
+        osc.connect(voiceGain);
+        voiceGain.connect(panner);
+        panner.connect(master);
+        osc.start();
+        lfo.start();
+        cluster.push({ osc, voiceGain, lfo, panner });
+    });
+
+    const noiseSrc = actx.createBufferSource();
+    noiseSrc.buffer = makePinkNoise(actx, 2);
+    noiseSrc.loop = true;
+    const noiseFilter = actx.createBiquadFilter();
+    noiseFilter.type = 'bandpass';
+    noiseFilter.frequency.value = 400;
+    noiseFilter.Q.value = 1.5;
+    const noiseGain = actx.createGain();
+    noiseGain.gain.value = 0.03;
+    noiseSrc.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(master);
+    noiseSrc.start();
+
+    const delay = actx.createDelay(1.0);
+    delay.delayTime.value = 0.08;
+    const feedback = actx.createGain();
+    feedback.gain.value = 0.55;
+    const wet = actx.createGain();
+    wet.gain.value = 0;
+    delay.connect(feedback);
+    feedback.connect(delay);
+    delay.connect(wet);
+    wet.connect(master);
+
+    s.audio = {
+        ctx: actx, sig, master, saturator, lowpass, reverb,
+        subOscs, cluster, noiseSrc, noiseFilter, noiseGain,
+        delay, wet, lastShimmer: -10, prevBreath: 0.45,
+    };
+    return s.audio;
+}
+
+function triggerGranularShimmer(intensity) {
+    const a = s.audio;
+    if (!a) return;
+    const now = a.ctx.currentTime;
+    const dur = 0.7 + Math.random() * 0.6;
+    const bursts = 3 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < bursts; i++) {
+        const osc = a.ctx.createOscillator();
+        osc.frequency.value = 1500 + Math.random() * 4000;
+        osc.type = Math.random() > 0.5 ? 'sine' : 'triangle';
+        const g = a.ctx.createGain();
+        g.gain.setValueAtTime(0, now);
+        g.gain.linearRampToValueAtTime(intensity * 0.12 * a.sig.density, now + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        const panner = a.ctx.createStereoPanner();
+        panner.pan.value = (Math.random() - 0.5) * 2.0;
+        osc.connect(g);
+        g.connect(panner);
+        panner.connect(a.delay);
+        osc.start(now);
+        osc.stop(now + dur + 0.05);
+    }
+    a.wet.gain.cancelScheduledValues(now);
+    a.wet.gain.setValueAtTime(a.wet.gain.value, now);
+    a.wet.gain.linearRampToValueAtTime(intensity * 0.35, now + 0.05);
+    a.wet.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    a.lastShimmer = now;
+}
+
+function updateHeckerAudio() {
+    const a = s.audio;
+    if (!a) return;
+    const now = a.ctx.currentTime;
+    const breath = clamp01(s.breathSmooth);
+    const pulse = clamp01(s.pulseSmooth);
+    const sig = a.sig;
+
+    const cutoff = clamp(sig.baseCutoff + breath * 2000 + pulse * 700, 200, 6000);
+    a.lowpass.frequency.setTargetAtTime(cutoff, now, 0.25);
+
+    const clusterFloor = 0.02 + breath * sig.density * 0.12 + pulse * 0.015;
+    a.cluster.forEach((voice, i) => {
+        voice.voiceGain.gain.setTargetAtTime(clusterFloor, now, 0.5);
+        const detune = (pulse - 0.5) * 8 * (i % 2 === 0 ? 1 : -1);
+        voice.osc.detune.setTargetAtTime(detune, now, 0.8);
+        const panTarget = (breath - 0.5) * 0.5 + (i / a.cluster.length - 0.5) * 0.5;
+        voice.panner.pan.setTargetAtTime(clamp(panTarget, -1, 1), now, 0.8);
+    });
+
+    const subBend = (breath - 0.5) * 0.04 + pulse * 0.008;
+    a.subOscs.forEach((osc) => osc.detune.setTargetAtTime(subBend * 100, now, 1.0));
+
+    a.noiseGain.gain.setTargetAtTime(0.02 + breath * 0.1 + pulse * 0.02, now, 0.2);
+    a.noiseFilter.frequency.setTargetAtTime(250 + breath * 2200 + pulse * 600, now, 0.2);
+
+    a.master.gain.setTargetAtTime(s.soundOn ? 0.36 + breath * 0.1 : 0, now, 0.4);
+
+    // shimmer: cresta de la respiración (y a veces del pulso)
+    if (s.soundOn && s.running) {
+        const crest = s.breathSmooth > 0.68 && a.prevBreath <= 0.68;
+        const pulseSpike = s.pulseSmooth > 0.9 && Math.random() < 0.12;
+        if ((crest || pulseSpike) && now - a.lastShimmer > 2.2) {
+            triggerGranularShimmer(0.45 + 0.45 * Math.max(s.breathSmooth, s.pulseSmooth));
+        }
+    }
+    a.prevBreath = s.breathSmooth;
+}
 
 function updateSoundButton() {
     el.btnSound.setAttribute('aria-pressed', String(s.soundOn));
     el.btnSound.innerHTML = `Sonido <span class="mid">·</span> ${s.soundOn ? 'encendido' : 'apagado'}`;
 }
 
-function ensureAudio() {
-    if (s.audio) return s.audio;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    const actx = new AC();
-    const master = actx.createGain();
-    master.gain.value = 0;
-    master.connect(actx.destination);
-    const o1 = actx.createOscillator();
-    o1.type = 'sine';
-    o1.frequency.value = 55;
-    const o2 = actx.createOscillator();
-    o2.type = 'triangle';
-    o2.frequency.value = 82.41;
-    const g1 = actx.createGain();
-    g1.gain.value = 0.6;
-    const g2 = actx.createGain();
-    g2.gain.value = 0.28;
-    o1.connect(g1).connect(master);
-    o2.connect(g2).connect(master);
-    o1.start();
-    o2.start();
-    s.audio = { ctx: actx, master, o1, o2 };
-    return s.audio;
-}
-
 function closeAudio() {
-    if (!s.audio) return;
+    const a = s.audio;
+    s.audio = null;
+    if (!a) return;
     try {
-        s.audio.o1.stop();
-        s.audio.o2.stop();
-        s.audio.ctx.close();
+        a.subOscs.forEach((o) => o.stop());
+        a.cluster.forEach((v) => {
+            v.osc.stop();
+            v.lfo.stop();
+        });
+        a.noiseSrc.stop();
+        a.ctx.close();
     } catch (_err) {
         /* ya cerrado */
     }
-    s.audio = null;
 }
 
 function toggleSound() {
     if (el.btnSound.disabled) return;
     s.soundOn = !s.soundOn;
     if (s.soundOn) {
-        const a = ensureAudio();
-        if (a && a.ctx.state === 'suspended') a.ctx.resume().catch(() => {});
+        const a = buildAudioStack();
+        if (a) {
+            if (a.ctx.state === 'suspended') a.ctx.resume().catch(() => {});
+            a.master.gain.setTargetAtTime(0.36, a.ctx.currentTime, 0.5);
+        }
+    } else {
+        const a = s.audio;
+        if (a) {
+            a.master.gain.setTargetAtTime(0, a.ctx.currentTime, 0.12);
+            setTimeout(() => {
+                if (!s.soundOn && s.audio === a) closeAudio();
+            }, 600);
+        }
     }
     updateSoundButton();
 }
@@ -364,6 +610,7 @@ function resetToIdle(showConsent) {
     }
     s.running = false;
     el.preview.srcObject = null;
+    clearAsciiPreview();
     closeAudio();
     s.soundOn = false;
     updateSoundButton();
@@ -381,6 +628,72 @@ function resetToIdle(showConsent) {
 }
 
 // --- dibujo ---------------------------------------------------------------
+
+// Efecto ASCII de la cámara: 5 símbolos por intensidad (Supervision AGENT.py:
+// . + x # @), contraste automático por frame, espejado como espejo.
+function asciiGlyph(intensity) {
+    if (intensity > 0.9) return '@';
+    if (intensity > 0.7) return '#';
+    if (intensity > 0.5) return 'x';
+    if (intensity > 0.3) return '+';
+    return '.';
+}
+
+function clearAsciiPreview() {
+    const rect = asciiCanvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    asciiCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+    asciiCanvas.height = Math.max(1, Math.round(rect.height * dpr));
+    asciiCtx.setTransform(1, 0, 0, 1, 0, 0);
+    asciiCtx.clearRect(0, 0, asciiCanvas.width, asciiCanvas.height);
+}
+
+function drawAsciiPreview() {
+    const v = el.preview;
+    if (!v || v.readyState < 2 || !v.videoWidth) return;
+
+    asciiWorkCtx.save();
+    asciiWorkCtx.setTransform(-1, 0, 0, 1, ASCII_COLS, 0);
+    asciiWorkCtx.drawImage(v, 0, 0, ASCII_COLS, ASCII_ROWS);
+    asciiWorkCtx.restore();
+    const px = asciiWorkCtx.getImageData(0, 0, ASCII_COLS, ASCII_ROWS).data;
+
+    const lum = new Float32Array(ASCII_COLS * ASCII_ROWS);
+    let mn = 255;
+    let mx = 0;
+    for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
+        const l = 0.2126 * px[p] + 0.7152 * px[p + 1] + 0.0722 * px[p + 2];
+        lum[i] = l;
+        if (l < mn) mn = l;
+        if (l > mx) mx = l;
+    }
+    const span = Math.max(1, mx - mn);
+
+    const rect = asciiCanvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(1, Math.round(rect.width * dpr));
+    const ch = Math.max(1, Math.round(rect.height * dpr));
+    if (asciiCanvas.width !== cw || asciiCanvas.height !== ch) {
+        asciiCanvas.width = cw;
+        asciiCanvas.height = ch;
+    }
+    asciiCtx.setTransform(1, 0, 0, 1, 0, 0);
+    asciiCtx.clearRect(0, 0, cw, ch);
+    asciiCtx.fillStyle = '#000';
+    asciiCtx.font = `600 ${Math.max(7, Math.floor((ch / ASCII_ROWS) * 1.25))}px Consolas, 'Courier New', monospace`;
+    asciiCtx.textAlign = 'center';
+    asciiCtx.textBaseline = 'middle';
+
+    const cellW = cw / ASCII_COLS;
+    const cellH = ch / ASCII_ROWS;
+    for (let r = 0; r < ASCII_ROWS; r++) {
+        const y = (r + 0.55) * cellH;
+        for (let c = 0; c < ASCII_COLS; c++) {
+            const intensity = 1 - (lum[r * ASCII_COLS + c] - mn) / span;
+            asciiCtx.fillText(asciiGlyph(intensity), (c + 0.5) * cellW, y);
+        }
+    }
+}
 
 function drawTrace(pts, opts) {
     const { t0v, xOf, padX, W, stripMid, stripH, alpha, width, dash, endDot } = opts;
@@ -531,21 +844,17 @@ function draw(now) {
         });
     }
 
-    // sonido: el aliento muda el drone despacio
-    if (s.audio) {
-        const t = s.audio.ctx.currentTime;
-        const audible = s.soundOn && s.running && s.statusKey === 'Running';
-        const g = audible ? 0.018 + 0.05 * s.breathSmooth : 0;
-        s.audio.master.gain.setTargetAtTime(g, t, 0.18);
-        const f = 55 * (0.92 + 0.16 * s.breathSmooth);
-        s.audio.o1.frequency.setTargetAtTime(f, t, 0.25);
-        s.audio.o2.frequency.setTargetAtTime(f * 1.5, t, 0.25);
+    // efecto ASCII de la cámara (unos 4 fps; se pausa si la cámara va lenta)
+    if (now - s.lastAscii > 240) {
+        s.lastAscii = now;
+        if (s.running && s.validationKey !== 'FrameRateTooLow') drawAsciiPreview();
     }
 
-    // texto en pantalla (4-7 veces por segundo, no cada frame)
+    // texto en pantalla y audio (4-7 veces por segundo, no cada frame)
     if (now - s.lastDom > SPEAKING_MS) {
         s.lastDom = now;
         updateHud();
+        updateHeckerAudio();
     }
 }
 

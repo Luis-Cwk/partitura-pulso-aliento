@@ -9,9 +9,17 @@ draw an ink score that exists only while you are in front of it:
   lagged echoes;
 - a center dot that throbs with the relative arterial pressure pulse waveform;
 - a 30-second scrolling score at the bottom with the two live waveforms;
-- live readouts: breathing rate (breaths/min) and pulse rate (beats/min).
+- live readouts: breathing rate (breaths/min) and pulse rate (beats/min);
+- the camera preview rendered as ASCII (5 glyphs by intensity, `. + x # @`, and a
+  per-frame auto-contrast), echoed from the piece's Supervision ASCII effect.
 
-An optional low drone (off by default) follows the breathing envelope.
+The optional sound (off by default) is a four-layer Tim Hecker style stack inspired
+by the TRANSFORMER project: sub-drone, sine cluster pad, pink-noise bed and granular
+shimmer, through tanh saturation, a breathing-driven lowpass and an 8 s reverb. Every
+time it is switched on it draws a new random signature (fundamentals, ratios, LFO
+rates, cutoff, density), so no two sessions sound the same. Breathing and pulse open
+the filter, move the cluster, raise the noise bed and trigger shimmer on breath
+crests.
 
 White and black, Space Grotesk, single window. Spanish interface; this README and the
 DEV submission post are in English.
@@ -52,8 +60,9 @@ DEV submission post are in English.
 - **Not a medical device.** The piece is an artwork. Readings are informational for
   general wellness only and are not intended to diagnose, treat, cure, or prevent any
   condition, nor for medical decision-making. Same limitation stated by the SDK docs.
-- **Optional sound, off by default.** It uses only the breathing envelope already
-  computed on-device.
+- **Optional sound, off by default.** It uses only the breathing and pulse envelopes
+  already computed on-device; the ASCII preview is computed locally from the camera
+  frames on the same machine and is not stored either.
 
 ## Requirements and setup
 
@@ -87,7 +96,7 @@ npm start
 | `main.js` | Electron main process: window, camera-only permission handler, API-key IPC, SmartSpectra main binding. |
 | `preload.js` | Loads the SmartSpectra preload bridge and exposes only `getConfig()`. |
 | `index.html`, `styles.css` | Single-window UI and consent dialog. |
-| `src/renderer.js` | Renderer SmartSpectra SDK, metric decoding, in-memory waveform buffers, canvas drawing, HUD, optional audio. |
+| `src/renderer.js` | Renderer SmartSpectra SDK, metric decoding, in-memory waveform buffers, canvas drawing, ASCII camera preview, Hecker-style audio stack, HUD. |
 | `dist/renderer.bundle.js` | esbuild bundle produced by `npm run build`. |
 
 ## Limits
