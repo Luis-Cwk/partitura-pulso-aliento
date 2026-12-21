@@ -1,0 +1,19 @@
+{
+  "name": "partitura-pulso-aliento",
+  "productName": "Partitura de pulso y aliento",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live biofeedback artwork: breathing and pulse read through the camera write an ink score on screen. Built with the SmartSpectra SDK (Presage).",
+  "main": "main.js",
+  "scripts": {
+    "build": "esbuild src/renderer.js --bundle --outfile=dist/renderer.bundle.js --platform=browser --format=iife --log-level=warning",
+    "start": "npm run build && electron ."
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "3.5.0"
+  },
+  "devDependencies": {
+    "electron": "43.8.1",
+    "esbuild": "^0.25.0"
+  }
+}

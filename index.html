@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; worker-src 'self' blob:">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Partitura de pulso y aliento · Petra</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand" aria-label="Petra"><span>P</span><span>E</span><span>T</span><span>R</span><span>A</span></div>
+    <div class="head-title">Partitura de pulso y aliento <span class="mid">·</span> <span class="soft">2026</span></div>
+  </header>
+
+  <main id="stage">
+    <canvas id="score" aria-hidden="true"></canvas>
+
+    <section class="readouts" aria-label="Lecturas en vivo">
+      <div class="readout">
+        <div class="rlabel">Respiración</div>
+        <div class="rfig">
+          <span class="rnum" id="v-breath">—</span>
+          <span class="runit">respiraciones<br>por minuto</span>
+        </div>
+      </div>
+      <div class="readout">
+        <div class="rlabel">Pulso</div>
+        <div class="rfig">
+          <span class="rnum" id="v-pulse">—</span>
+          <span class="runit">latidos<br>por minuto</span>
+        </div>
+      </div>
+      <div class="state" id="state-row">
+        <span class="state-dot" aria-hidden="true"></span>
+        <span id="status-text">En espera</span>
+        <span id="hint-text" class="hint"></span>
+      </div>
+    </section>
+
+    <figure class="preview-card">
+      <video id="preview" autoplay playsinline muted></video>
+      <figcaption>Cámara <span class="mid">·</span> en vivo</figcaption>
+    </figure>
+
+    <div class="score-legend">
+      <span class="lg-title">Partitura <span class="mid">·</span> últimos 30 segundos</span>
+      <span class="lg-item"><span class="lg-line solid"></span>respiración</span>
+      <span class="lg-item"><span class="lg-line dash"></span>pulso</span>
+    </div>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-code"></span>
+      <span id="error-message"></span>
+    </div>
+  </main>
+
+  <footer class="bar foot">
+    <div class="foot-note">Las señales se procesan en este equipo <span class="mid">·</span> no se graba ni se guarda la sesión</div>
+    <div class="foot-actions">
+      <button id="btn-sound" type="button" aria-pressed="false" disabled>Sonido <span class="mid">·</span> apagado</button>
+      <button id="btn-stop" type="button" hidden>Detener</button>
+    </div>
+  </footer>
+
+  <section id="consent" class="overlay" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+    <div class="overlay-inner">
+      <div class="brand small" aria-hidden="true"><span>P</span><span>E</span><span>T</span><span>R</span><span>A</span></div>
+      <h1 id="consent-title">Partitura de pulso y aliento</h1>
+      <p class="lede">La cámara lee tu respiración y tu pulso. Con esas señales, la pieza escribe un trazo que vive solo mientras estás frente a ella.</p>
+      <dl class="consent">
+        <div>
+          <dt>Cámara</dt>
+          <dd>Se pide permiso al tocar «Empezar». La pieza usa tu cámara y tu luz; no se activa nada antes de tu sí. El video se procesa en este equipo y no se graba.</dd>
+        </div>
+        <div>
+          <dt>Datos</dt>
+          <dd>No se guarda video, ni cifras, ni el trazo: al detener o cerrar, la sesión se borra. El SDK SmartSpectra de Presage se autentica en línea con la clave de la app; su telemetría va desactivada. No se piden señales faciales.</dd>
+        </div>
+        <div>
+          <dt>Límites</dt>
+          <dd>Es una pieza artística. Las cifras son informativas, para bienestar general; no sirven para diagnóstico, tratamiento ni decisiones médicas.</dd>
+        </div>
+      </dl>
+      <div class="consent-actions">
+        <button id="btn-start" class="primary" type="button">Empezar</button>
+        <button id="btn-leave" type="button">Salir</button>
+      </div>
+      <p class="consent-foot">Puedes detener la cámara y cerrar cuando quieras.</p>
+    </div>
+  </section>
+
+  <script src="./dist/renderer.bundle.js"></script>
+</body>
+</html>
