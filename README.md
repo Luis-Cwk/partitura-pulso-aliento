@@ -15,7 +15,7 @@ draw an ink score that exists only while you are in front of it:
 
 The optional sound (off by default) is a four-layer Tim Hecker style stack inspired
 by the TRANSFORMER project: sub-drone, sine cluster pad, pink-noise bed and granular
-shimmer, through tanh saturation, a breathing-driven lowpass and an 8 s reverb. Every
+shimmer, through tanh saturation, a breathing-driven lowpass and a 4 s mono reverb. Every
 time it is switched on it draws a new random signature (fundamentals, ratios, LFO
 rates, cutoff, density), so no two sessions sound the same. Breathing and pulse open
 the filter, move the cluster, raise the noise bed and trigger shimmer on breath

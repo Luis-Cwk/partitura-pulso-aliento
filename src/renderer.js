@@ -42,8 +42,8 @@ const ctx = el.canvas.getContext('2d');
 
 // Efecto ASCII de la cámara (tomado de Supervision/supervision/AGENT.py:
 // 5 símbolos por intensidad . + x # @), dibujado en la tarjeta de preview.
-const ASCII_COLS = 40;
-const ASCII_ROWS = 30;
+const ASCII_COLS = 32;
+const ASCII_ROWS = 24;
 const asciiCanvas = $('preview-ascii');
 const asciiCtx = asciiCanvas.getContext('2d');
 const asciiWork = document.createElement('canvas');
@@ -289,14 +289,13 @@ function makeSaturatorCurve(amount) {
 }
 
 function makeReverbImpulse(actx, seconds, decay) {
+    // Mono y corto para aligerar el convolver; el paneo de las capas da la anchura.
     const len = Math.floor(actx.sampleRate * seconds);
-    const impulse = actx.createBuffer(2, len, actx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-        const data = impulse.getChannelData(ch);
-        for (let i = 0; i < len; i++) {
-            const t = i / len;
-            data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay) * (1 - t * 0.5);
-        }
+    const impulse = actx.createBuffer(1, len, actx.sampleRate);
+    const data = impulse.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+        const t = i / len;
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay) * (1 - t * 0.5);
     }
     return impulse;
 }
@@ -352,13 +351,13 @@ function buildAudioStack() {
     master.gain.value = 0;
     const saturator = actx.createWaveShaper();
     saturator.curve = makeSaturatorCurve(20);
-    saturator.oversample = '2x';
+    saturator.oversample = 'none';
     const lowpass = actx.createBiquadFilter();
     lowpass.type = 'lowpass';
     lowpass.frequency.value = 800;
     lowpass.Q.value = 0.7;
     const reverb = actx.createConvolver();
-    reverb.buffer = makeReverbImpulse(actx, 8.0, 4.0);
+    reverb.buffer = makeReverbImpulse(actx, 4.0, 4.0);
 
     master.connect(saturator);
     saturator.connect(lowpass);
@@ -844,10 +843,12 @@ function draw(now) {
         });
     }
 
-    // efecto ASCII de la cámara (unos 4 fps; se pausa si la cámara va lenta)
-    if (now - s.lastAscii > 240) {
+    // efecto ASCII de la cámara (2 fps; en pausa al calibrar o con cámara lenta)
+    if (now - s.lastAscii > 500) {
         s.lastAscii = now;
-        if (s.running && s.validationKey !== 'FrameRateTooLow') drawAsciiPreview();
+        if (s.running && s.statusKey === 'Running' && s.validationKey !== 'FrameRateTooLow') {
+            drawAsciiPreview();
+        }
     }
 
     // texto en pantalla y audio (4-7 veces por segundo, no cada frame)
